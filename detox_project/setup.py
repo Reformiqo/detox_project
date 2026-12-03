@@ -35,6 +35,9 @@ def after_migrate():
 	drop_se_custom_cost_center_field()
 	heal_stock_entry_cost_center_field_order()
 	disable_legacy_wbs_naming_scripts()  # ABP2-I515
+	# Project Budget site scripts replaced by app code; a fixture can re-enable one.
+	from detox_project.patches import disable_project_budget_site_scripts
+	disable_project_budget_site_scripts.execute()
 	# DETOX Production Change-Set 01 — code-first CF/PS/CS (not in shared fixtures).
 	from detox_project.detox_project.change_set.cr01_production_plan_date import (
 		setup_cr01_production_plan_date,
