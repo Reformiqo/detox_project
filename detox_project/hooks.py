@@ -140,6 +140,13 @@ doc_events = {
 	"Sub WBS Element": {
 		"validate": "detox_project.detox_project.overrides.revenue_wbs.sub_wbs_revenue_achievement",
 	},
+	# Project Budget: totals on Budget, change emails on Financial Model.
+	"Budget": {
+		"validate": "detox_project.detox_project.overrides.budget.validate",
+	},
+	"Financial Model": {
+		"on_update": "detox_project.detox_project.overrides.financial_model_notification.on_update",
+	},
 	"Tender Management": {
 		"on_update": "detox_project.events.tender.on_update",
 		"before_cancel": "detox_project.events.tender.before_cancel",

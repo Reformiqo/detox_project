@@ -3,7 +3,8 @@
 The header table custom_wbs_allocations must hold one row per (WBS, Sub WBS) on
 the item rows, amount = sum of item base_net_amount, in company currency like
 the budget (Material Request: amount). Rows entered by hand are validated
-against the items; an empty table is filled from the items.
+against the items; an empty table is filled from the items. Purchase Order and
+Purchase Invoice always rebuild the table from the items.
 
 Item WBS is copied down the chain MR item -> PO item -> PR item -> PI item.
 """
@@ -40,10 +41,13 @@ SOURCE_ROW_FIELDS = {
 # Zero-value sales documents are normal (rate contracts, customer material).
 ZERO_AMOUNT_ALLOWED = ("Blanket Order", "Sales Order", "Sales Invoice")
 
+# The WBS Allocations table of these doctypes is always rebuilt from the item rows.
+MIRROR_ITEMS = ("Purchase Order", "Purchase Invoice")
+
 
 def before_validate(doc, method=None):
 	copy_wbs_from_source_rows(doc)
-	doc.flags.fill_wbs_allocations = not doc.get(TABLE)
+	doc.flags.fill_wbs_allocations = not doc.get(TABLE) or doc.doctype in MIRROR_ITEMS
 	# Filled here as well so the other apps' validate hooks (closed-WBS guard)
 	# already see the WBS rows.
 	if doc.flags.fill_wbs_allocations:
@@ -114,9 +118,18 @@ def get_source_row(doctype, item):
 	return None
 
 
+def is_extra_charge_row(doc, item):
+	# Purchase Invoice rows added by hand (freight, transport) may stay without a WBS.
+	return doc.doctype == "Purchase Invoice" and not item.get("po_detail") and not item.get("pr_detail")
+
+
 def validate_item_wbs(doc):
-	missing = [str(item.idx) for item in doc.items if not item.custom_wbs_element]
-	if missing and len(missing) < len(doc.items):
+	missing = [
+		str(item.idx)
+		for item in doc.items
+		if not item.custom_wbs_element and not is_extra_charge_row(doc, item)
+	]
+	if missing and any(item.custom_wbs_element for item in doc.items):
 		frappe.throw(
 			_(
 				"WBS Element is missing on row(s) {0}. When one item has a WBS, every item "
@@ -166,13 +179,20 @@ def get_item_wbs_totals(doc):
 
 
 def rebuild_wbs_allocations(doc):
-	doc.set(TABLE, [])
-	for (wbs, sub_wbs), amount in get_item_wbs_totals(doc).items():
-		doc.append(TABLE, {
-			"wbs_element": wbs,
-			"sub_wbs_element": sub_wbs,
-			"allocated_amount": flt(amount, 2),
-		})
+	"""One row per item (WBS, Sub WBS); rows already in the table keep their other fields."""
+	totals = get_item_wbs_totals(doc)
+	rows = []
+	for row in doc.get(TABLE):
+		key = (row.wbs_element, row.sub_wbs_element or "")
+		if key in totals:
+			row.allocated_amount = flt(totals.pop(key), 2)
+			rows.append(row)
+	for (wbs, sub_wbs), amount in totals.items():
+		rows.append({"wbs_element": wbs, "sub_wbs_element": sub_wbs, "allocated_amount": flt(amount, 2)})
+
+	doc.set(TABLE, rows)
+	for idx, row in enumerate(doc.get(TABLE), 1):
+		row.idx = idx
 
 
 def validate_wbs_allocations(doc):
