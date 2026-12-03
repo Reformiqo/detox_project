@@ -9,6 +9,8 @@ window.wbs_allocation_sync_bound = true;
 
 const WBS_SALES_DOCTYPES = ["Blanket Order", "Sales Order", "Sales Invoice"];
 const WBS_DOCTYPES = ["Material Request", "Purchase Order", "Purchase Receipt", "Purchase Invoice"].concat(WBS_SALES_DOCTYPES);
+// The WBS Allocations table of these doctypes holds exactly the item WBS (same as the server on save).
+const WBS_MIRROR_DOCTYPES = ["Purchase Order", "Purchase Invoice"];
 
 // Opened from a WBS / Sub WBS Element (Create button or dashboard "+"). Returns the hand-off.
 window.wbs_apply_handoff = function (frm) {
@@ -65,17 +67,25 @@ function wbs_item_amount(frm, item) {
 }
 
 // A row with no item goes to 0; the server then blocks it on save.
-function wbs_sync_amounts(frm) {
+// mirror: on Purchase Order / Invoice also add and remove rows to match the items.
+function wbs_sync_amounts(frm, mirror) {
 	if (frm.doc.docstatus !== 0) return;
 	const items = frm.doc.items || [];
+	const has_item_wbs = items.some((i) => i.custom_wbs_element);
 	// A sales document with no item WBS keeps the old flow (revenue_wbs_allocation.js).
-	if (WBS_SALES_DOCTYPES.includes(frm.doctype) && !items.some((i) => i.custom_wbs_element)) return;
+	if (WBS_SALES_DOCTYPES.includes(frm.doctype) && !has_item_wbs) return;
 
 	const totals = {};
 	items.forEach((item) => {
 		const key = (item.custom_wbs_element || "") + "||" + (item.custom_sub_wbs_element || "");
 		totals[key] = (totals[key] || 0) + wbs_item_amount(frm, item);
 	});
+
+	if (mirror && WBS_MIRROR_DOCTYPES.includes(frm.doctype)) {
+		// No item WBS yet (e.g. a WBS just handed over from the WBS Element): leave the table.
+		if (has_item_wbs) wbs_mirror_rows(frm, totals);
+		return;
+	}
 
 	(frm.doc.custom_wbs_allocations || []).forEach((row) => {
 		if (!row.wbs_element) return;
@@ -86,10 +96,65 @@ function wbs_sync_amounts(frm) {
 	});
 }
 
+// One row per item (WBS, Sub WBS). Items without a WBS (Purchase Invoice freight rows) are left out.
+function wbs_mirror_rows(frm, totals) {
+	const seen = {};
+	let changed = false;
+
+	(frm.doc.custom_wbs_allocations || []).slice().forEach((row) => {
+		const key = (row.wbs_element || "") + "||" + (row.sub_wbs_element || "");
+		if (!row.wbs_element || !(key in totals) || seen[key]) {
+			frappe.model.clear_doc(row.doctype, row.name);
+			changed = true;
+			return;
+		}
+		seen[key] = true;
+		if (flt(row.allocated_amount, 2) !== flt(totals[key], 2)) {
+			row.allocated_amount = flt(totals[key], 2);
+			changed = true;
+		}
+	});
+
+	Object.keys(totals).forEach((key) => {
+		const [wbs, sub_wbs] = key.split("||");
+		if (!wbs || seen[key]) return;
+		const row = frm.add_child("custom_wbs_allocations", {
+			wbs_element: wbs,
+			sub_wbs_element: sub_wbs,
+			allocated_amount: flt(totals[key], 2),
+		});
+		wbs_fill_budget(frm, row);
+		changed = true;
+	});
+
+	if (changed) {
+		frm.refresh_field("custom_wbs_allocations");
+		frm.dirty();
+	}
+}
+
+// Budget figures of a new row; the server fetches them again on save.
+function wbs_fill_budget(frm, row) {
+	frappe.db.get_value("WBS Element", row.wbs_element,
+		["budget_amount", "budget_spent", "budget_utilization_pct", "wbs_type"]).then((r) => {
+		const d = (r && r.message) || {};
+		row.wbs_budget = d.budget_amount;
+		row.wbs_spent = d.budget_spent;
+		row.wbs_utilization = d.budget_utilization_pct;
+		row.wbs_type = d.wbs_type;
+		frm.refresh_field("custom_wbs_allocations");
+	});
+	if (!row.sub_wbs_element) return;
+	frappe.db.get_value("Sub WBS Element", row.sub_wbs_element, "budget_amount").then((r) => {
+		row.custom_sub_wbs_budget = ((r && r.message) || {}).budget_amount;
+		frm.refresh_field("custom_wbs_allocations");
+	});
+}
+
 // ERPNext recalculates the amounts in its own handlers for the same event, and
 // picking an item fetches the rate from the server without firing a rate event.
 function wbs_sync_amounts_delayed(frm) {
-	setTimeout(() => frappe.after_ajax(() => wbs_sync_amounts(frm)), 300);
+	setTimeout(() => frappe.after_ajax(() => wbs_sync_amounts(frm, true)), 300);
 }
 
 // A new Sales Order / Sales Invoice / Delivery Note made from a Blanket Order or Sales Order:
@@ -151,7 +216,13 @@ WBS_SALES_DOCTYPES.concat("Delivery Note").forEach((doctype) => {
 WBS_DOCTYPES.forEach((doctype) => {
 	// Header discounts and exchange rate change the amounts too.
 	frappe.ui.form.on(doctype, {
-		validate(frm) { wbs_sync_amounts(frm); },
+		validate(frm) { wbs_sync_amounts(frm, true); },
+		// Items mapped by "Get Items From" arrive with their WBS but the table is not filled yet.
+		refresh(frm) {
+			if (WBS_MIRROR_DOCTYPES.includes(frm.doctype) && (frm.is_new() || frm.is_dirty())) {
+				wbs_sync_amounts_delayed(frm);
+			}
+		},
 	});
 
 	frappe.ui.form.on(doctype + " Item", {
