@@ -36,13 +36,33 @@ def _base_amount(doc):
 	return flt(doc.get("net_total"))
 
 
-def _project(doc):
+def _projects(doc):
+	"""Projects a Revenue WBS row on this document may belong to.
+
+	Header Project when set; otherwise the first item's project — one
+	project per document, unchanged for every doctype except below.
+
+	Exception — Group Project Sales Invoice (Seppl app, ABP2-I406): the
+	header Project is blank by rule and each line carries its own Sub
+	Project, so the WBS table holds one WBS per Sub Project. Taking only
+	the first line's project rejected the next Sub Project's WBS:
+	"WBS Element WBS-006.8 belongs to project PROJ-0006, but this document
+	is for project PROJ-0028". On such an invoice a WBS row may belong to
+	any project used on its lines. The per-line WBS vs line Project check
+	in purchase_wbs.validate_item_wbs still applies to every line.
+	"""
 	if doc.get("project"):
-		return doc.project
+		return [doc.project]
+
+	line_projects = []
 	for it in doc.get("items") or []:
-		if it.get("project"):
-			return it.project
-	return None
+		p = it.get("project")
+		if p and p not in line_projects:
+			line_projects.append(p)
+
+	if doc.doctype == "Sales Invoice" and doc.get("custom_group_project"):
+		return line_projects
+	return line_projects[:1]
 
 
 def _source_of(doc, item):
@@ -127,7 +147,7 @@ def _sync_amounts(allocs, base):
 				running += row.allocated_amount
 
 
-def _validate_rows(doc, allocs, project):
+def _validate_rows(doc, allocs, projects):
 	seen = []
 	for row in allocs:
 		label = f"Revenue WBS Allocations Row {row.idx}: "
@@ -142,8 +162,8 @@ def _validate_rows(doc, allocs, project):
 			frappe.throw(label + f"WBS Element {row.wbs_element} is not a Revenue WBS. Please select a Revenue WBS Element.")
 		if w.status == "Cancelled":
 			frappe.throw(label + f"WBS Element {row.wbs_element} is Cancelled.")
-		if project and w.project and w.project != project:
-			frappe.throw(label + f"WBS Element {row.wbs_element} belongs to project {w.project}, but this document is for project {project}.")
+		if projects and w.project and w.project not in projects:
+			frappe.throw(label + f"WBS Element {row.wbs_element} belongs to project {w.project}, but this document is for project {', '.join(projects)}.")
 		if doc.get("company") and w.company and w.company != doc.company:
 			frappe.throw(label + f"WBS Element {row.wbs_element} belongs to company {w.company}.")
 
@@ -279,7 +299,7 @@ def _check_has_allocation(doc):
 def validate_allocations(doc, method=None):
 	"""validate: check the table against the item rows, or for the old flow copy it from the source and sync amounts."""
 	base = _base_amount(doc)
-	project = _project(doc)
+	projects = _projects(doc)
 
 	if _uses_item_wbs(doc):
 		validate_item_wbs(doc)
@@ -288,7 +308,7 @@ def validate_allocations(doc, method=None):
 			rebuild_wbs_allocations(doc)
 		validate_wbs_allocations(doc)
 		_check_has_allocation(doc)
-		_validate_rows(doc, doc.get(TABLE), project)
+		_validate_rows(doc, doc.get(TABLE), projects)
 		return
 
 	if not doc.get(TABLE):
@@ -298,7 +318,7 @@ def validate_allocations(doc, method=None):
 	allocs = doc.get(TABLE) or []
 	if allocs:
 		_sync_amounts(allocs, base)
-		_validate_rows(doc, allocs, project)
+		_validate_rows(doc, allocs, projects)
 
 
 def before_update_after_submit(doc, method=None):
