@@ -279,6 +279,10 @@ def _uses_item_wbs(doc):
 	return not any(_source_of(doc, item)[1] for item in doc.items)
 
 
+def _is_inter_plant_transfer_doc(doc):
+	return bool(doc.get("inter_plant_transfer_v2"))
+
+
 def _check_has_allocation(doc):
 	"""WBS is mandatory on Selling Blanket Order, Sales Order, Delivery Note and Sales Invoice."""
 	if doc.get(TABLE):
@@ -288,6 +292,9 @@ def _check_has_allocation(doc):
 	# WBS is optional on Proformo Order and WDP Order Sales Orders (used for Proforma
 	# Invoices); when entered, it is still checked as usual.
 	if doc.doctype == "Sales Order" and doc.get("custom_order__type_") in WBS_OPTIONAL_SO_TYPES:
+		return
+	# Inter Plant Transfer documents carry their own dimensions; WBS is not mandatory.
+	if doc.doctype in ("Sales Invoice", "Delivery Note") and _is_inter_plant_transfer_doc(doc):
 		return
 	if doc.doctype in ITEM_WBS_DOCTYPES:
 		message = f"WBS Element is mandatory on {doc.doctype}. Please set the WBS Element on the item rows."
