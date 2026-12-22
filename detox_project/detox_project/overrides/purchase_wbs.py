@@ -15,6 +15,11 @@ from frappe.utils import flt
 
 TABLE = "custom_wbs_allocations"
 
+# The widest gap between the allocated amount and the item amount that counts as
+# rounding rather than a wrong number: one paisa, the last place the amount is
+# kept in. Anything wider is a real difference and is still refused.
+ROUNDING_ALLOWANCE = 0.01
+
 # Item field that points to the source item row, and that row's doctype.
 # The first filled one wins.
 SOURCE_ROW_FIELDS = {
@@ -200,6 +205,7 @@ def validate_wbs_allocations(doc):
 	item_totals = get_item_wbs_totals(doc)
 
 	allocated = {}
+	rows_by_key = {}
 	for row in doc.get(TABLE):
 		key = (row.wbs_element, row.sub_wbs_element or "")
 		if key not in item_totals:
@@ -216,6 +222,7 @@ def validate_wbs_allocations(doc):
 				title=_("Duplicate WBS"),
 			)
 		allocated[key] = flt(row.allocated_amount)
+		rows_by_key[key] = row
 
 	for (wbs, sub_wbs), item_amount in item_totals.items():
 		if not flt(item_amount, 2) and doc.doctype not in ZERO_AMOUNT_ALLOWED:
@@ -229,7 +236,19 @@ def validate_wbs_allocations(doc):
 					wbs, sub_wbs or "-"),
 				title=_("WBS Mismatch"),
 			)
-		if flt(allocated[(wbs, sub_wbs)], 2) != flt(item_amount, 2):
+		# Rounded again after subtracting: on large amounts the difference between
+		# two figures a paisa apart comes out as 0.010000000037, which would read
+		# as wider than the allowance and refuse the very save this allows.
+		difference = flt(flt(allocated[(wbs, sub_wbs)], 2) - flt(item_amount, 2), 2)
+		if difference and abs(difference) <= ROUNDING_ALLOWANCE:
+			# A gap no wider than the last paisa is rounding, not a wrong number.
+			# The screen adds up qty x rate and rounds the total once; the server
+			# adds up the amounts already rounded on each row. Over several rows
+			# those two can land a paisa apart with nobody having typed anything
+			# wrong. Take the item rows as the answer and move the row to them,
+			# so the gap is closed rather than carried.
+			rows_by_key[(wbs, sub_wbs)].allocated_amount = flt(item_amount, 2)
+		elif difference:
 			frappe.throw(
 				_("WBS {0} / Sub WBS {1}: Allocated Amount {2} does not match the item amount {3}. "
 					"Correct the amount, or clear the WBS Allocations table to fill it from the items.").format(
