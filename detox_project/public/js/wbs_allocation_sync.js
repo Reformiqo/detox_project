@@ -60,7 +60,16 @@ function wbs_copy_single_to_first_item(frm) {
 
 // Same amounts as get_item_amount in overrides/purchase_wbs.py.
 function wbs_item_amount(frm, item) {
-	if (frm.doctype === "Material Request" || frm.doctype === "Blanket Order") {
+	// Material Request Item carries the amount the row is worth, already rounded
+	// to the last paisa, and that is what the server adds up on save. Working it
+	// out again here as qty x rate would leave this total a paisa away from the
+	// server's over enough rows, and the save would then be refused for a
+	// difference nobody entered.
+	if (frm.doctype === "Material Request") {
+		return flt(item.amount);
+	}
+	// Blanket Order Item has no amount field, so there it has to be qty x rate.
+	if (frm.doctype === "Blanket Order") {
 		return flt(item.qty) * flt(item.rate);
 	}
 	return flt(item.base_net_amount);
